@@ -1,0 +1,5 @@
+name: LuckyBait
+version: 1.0
+main: com.thehive.luckybait.LuckyBaitPlugin
+api-version: '1.21'
+softdepend: [PlaceholderAPI, AuraSkills, EvenMoreFish]
