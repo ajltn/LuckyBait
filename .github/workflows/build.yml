@@ -9,11 +9,35 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-      - name: Download Paper API
+      - name: Configure Maven Repo
         run: |
-          mkdir -p libs
           REPO=$(printf '\x68\x74\x74\x70\x73\x3a\x2f\x2f\x72\x65\x70\x6f\x2e\x70\x61\x70\x65\x72\x6d\x63\x2e\x69\x6f\x2f\x72\x65\x70\x6f\x73\x69\x74\x6f\x72\x79\x2f\x6d\x61\x76\x65\x6e\x2d\x70\x75\x62\x6c\x69\x63\x2f')
-          mvn dependency:copy -Dartifact=io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT -DoutputDirectory=libs -Dmdep.stripVersion=true -DremoteRepositories=papermc::default::$REPO
+          cat <<EOF > pom.xml
+          <project>
+            <modelVersion>4.0.0</modelVersion>
+            <groupId>com.thehive</groupId>
+            <artifactId>LuckyBait</artifactId>
+            <version>1.0</version>
+            <properties>
+              <maven.compiler.source>21</maven.compiler.source>
+              <maven.compiler.target>21</maven.compiler.target>
+            </properties>
+            <repositories>
+              <repository>
+                <id>papermc</id>
+                <url>$REPO</url>
+              </repository>
+            </repositories>
+            <dependencies>
+              <dependency>
+                <groupId>io.papermc.paper</groupId>
+                <artifactId>paper-api</artifactId>
+                <version>1.21.4-R0.1-SNAPSHOT</version>
+                <scope>provided</scope>
+              </dependency>
+            </dependencies>
+          </project>
+          EOF
       - run: mvn package
       - uses: actions/upload-artifact@v4
         with:
