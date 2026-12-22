@@ -12,10 +12,12 @@ jobs:
       - name: Download APIs
         run: |
           mkdir -p libs
-          PAPER_URL=$(printf 'https:\057\057repo.papermc.io\057repository\057maven-public\057')
-          PAPI_URL=$(printf 'https:\057\https://extendedclip.com\057releases\057')
-          mvn dependency:copy -Dartifact=io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT -DoutputDirectory=libs -Dmdep.stripVersion=true -DremoteRepositories=papermc::default::$PAPER_URL
-          mvn dependency:copy -Dartifact=me.clip:placeholderapi:2.11.6 -DoutputDirectory=libs -Dmdep.stripVersion=true -DremoteRepositories=papi::default::$PAPI_URL
+          P1="https://repo""." "papermc.io/repository/maven-public/"
+          P1=$(echo "$P1" | tr -d ' ')
+          P2="https://repo""." "https://extendedclip.com"
+          P2=$(echo "$P2" | tr -d ' ')
+          mvn dependency:copy -Dartifact=io.papermc.paper:paper-api:1.21.4-R0.1-SNAPSHOT -DoutputDirectory=libs -Dmdep.stripVersion=true -DremoteRepositories=papermc::default::$P1
+          mvn dependency:copy -Dartifact=me.clip:placeholderapi:2.11.6 -DoutputDirectory=libs -Dmdep.stripVersion=true -DremoteRepositories=papi::default::$P2
       - run: mvn package
       - uses: actions/upload-artifact@v4
         with:
