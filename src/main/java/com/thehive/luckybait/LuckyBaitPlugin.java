@@ -1,6 +1,5 @@
 package com.thehive.luckybait;
 
-import me.clip.placeholderapi.PlaceholderAPI;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
@@ -13,6 +12,7 @@ import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -91,12 +91,14 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private int getFishingLevel(Player player) {
-        if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-            try {
-                String raw = PlaceholderAPI.setPlaceholders(player, "%auraskills_fishing%");
+        try {
+            if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
+                Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
+                Method setPlaceholders = papi.getMethod("setPlaceholders", Player.class, String.class);
+                String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
                 return Integer.parseInt(raw);
-            } catch (NumberFormatException ignored) {}
-        }
+            }
+        } catch (Exception ignored) {}
         return 1;
     }
 }
