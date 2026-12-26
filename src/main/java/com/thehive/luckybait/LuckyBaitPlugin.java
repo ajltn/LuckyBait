@@ -7,6 +7,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.inventory.ItemStack;
@@ -29,7 +30,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
         Bukkit.getPluginManager().registerEvents(this, this);
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     public void onFish(PlayerFishEvent event) {
         Player player = event.getPlayer();
         UUID uuid = player.getUniqueId();
@@ -71,21 +72,27 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             }
         } else if (event.getState() == PlayerFishEvent.State.CAUGHT_FISH) {
             if (activeUntil.getOrDefault(uuid, 0L) > now && event.getCaught() instanceof Item caughtItem) {
-                ItemStack stack = caughtItem.getItemStack().clone();
-                int lvl = getFishingLevel(player);
-                int tripleChance = lvl * 2;
-                int bonus = ThreadLocalRandom.current().nextInt(100) < tripleChance ? 2 : 1;
+                // Run 1 tick later so EvenMoreFish has already replaced the vanilla item with the custom EMF fish
+                Bukkit.getScheduler().runTask(this, () -> {
+                    if (!player.isOnline()) return;
 
-                stack.setAmount(bonus);
-                player.getInventory().addItem(stack);
+                    ItemStack stack = caughtItem.getItemStack().clone();
+                    int lvl = getFishingLevel(player);
+                    int tripleChance = lvl * 2;
+                    int bonus = ThreadLocalRandom.current().nextInt(100) < tripleChance ? 2 : 1;
 
-                if (bonus == 2) {
-                    player.sendMessage(Component.text("TRIPLE CATCH! ", NamedTextColor.GOLD, TextDecoration.BOLD)
-                            .append(Component.text("+2 bonus fish!", NamedTextColor.YELLOW)));
-                } else {
-                    player.sendMessage(Component.text("DOUBLE CATCH! ", NamedTextColor.GREEN, TextDecoration.BOLD)
-                            .append(Component.text("+1 bonus fish!", NamedTextColor.YELLOW)));
-                }
+                    stack.setAmount(bonus);
+                    Map<Integer, ItemStack> leftover = player.getInventory().addItem(stack);
+                    leftover.values().forEach(item -> player.getWorld().dropItemNaturally(player.getLocation(), item));
+
+                    if (bonus == 2) {
+                        player.sendMessage(Component.text("TRIPLE CATCH! ", NamedTextColor.GOLD, TextDecoration.BOLD)
+                                .append(Component.text("+2 bonus fish!", NamedTextColor.YELLOW)));
+                    } else {
+                        player.sendMessage(Component.text("DOUBLE CATCH! ", NamedTextColor.GREEN, TextDecoration.BOLD)
+                                .append(Component.text("+1 bonus fish!", NamedTextColor.YELLOW)));
+                    }
+                });
             }
         }
     }
