@@ -71,29 +71,104 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 player.sendActionBar(Component.text("** LUCKY BAIT READY ** (Right-click again to activate!)", NamedTextColor.YELLOW, TextDecoration.BOLD));
             }
         } else if (event.getState() == PlayerFishEvent.State.CAUGHT_FISH) {
-            if (activeUntil.getOrDefault(uuid, 0L) > now && event.getCaught() instanceof Item caughtItem) {
-                // Run 1 tick later so EvenMoreFish has already replaced the vanilla item with the custom EMF fish
+            if (event.getCaught() instanceof Item caughtItem) {
+                boolean isLuckyActive = activeUntil.getOrDefault(uuid, 0L) > now;
+
                 Bukkit.getScheduler().runTask(this, () -> {
                     if (!player.isOnline()) return;
 
-                    ItemStack stack = caughtItem.getItemStack().clone();
-                    int lvl = getFishingLevel(player);
-                    int tripleChance = lvl * 2;
-                    int bonus = ThreadLocalRandom.current().nextInt(100) < tripleChance ? 2 : 1;
+                    ItemStack singleFish = caughtItem.getItemStack().clone();
+                    singleFish.setAmount(1);
 
-                    stack.setAmount(bonus);
-                    Map<Integer, ItemStack> leftover = player.getInventory().addItem(stack);
-                    leftover.values().forEach(item -> player.getWorld().dropItemNaturally(player.getLocation(), item));
+                    int bonusFish = 0;
+                    if (isLuckyActive) {
+                        int lvl = getFishingLevel(player);
+                        int tripleChance = lvl * 2;
+                        bonusFish = ThreadLocalRandom.current().nextInt(100) < tripleChance ? 2 : 1;
 
-                    if (bonus == 2) {
-                        player.sendMessage(Component.text("TRIPLE CATCH! ", NamedTextColor.GOLD, TextDecoration.BOLD)
-                                .append(Component.text("+2 bonus fish!", NamedTextColor.YELLOW)));
-                    } else {
-                        player.sendMessage(Component.text("DOUBLE CATCH! ", NamedTextColor.GREEN, TextDecoration.BOLD)
-                                .append(Component.text("+1 bonus fish!", NamedTextColor.YELLOW)));
+                        ItemStack stack = singleFish.clone();
+                        stack.setAmount(bonusFish);
+                        Map<Integer, ItemStack> leftover = player.getInventory().addItem(stack);
+                        leftover.values().forEach(item -> player.getWorld().dropItemNaturally(player.getLocation(), item));
+
+                        if (bonusFish == 2) {
+                            player.sendMessage(Component.text("TRIPLE CATCH! ", NamedTextColor.GOLD, TextDecoration.BOLD)
+                                    .append(Component.text("+2 bonus fish!", NamedTextColor.YELLOW)));
+                        } else {
+                            player.sendMessage(Component.text("DOUBLE CATCH! ", NamedTextColor.GREEN, TextDecoration.BOLD)
+                                    .append(Component.text("+1 bonus fish!", NamedTextColor.YELLOW)));
+                        }
                     }
+
+                    int totalCaught = 1 + bonusFish;
+                    creditCompetitionPoints(player, singleFish, totalCaught);
                 });
             }
+        }
+    }
+
+    private void creditCompetitionPoints(Player player, ItemStack fishItem, int totalCaught) {
+        try {
+            if (!Bukkit.getPluginManager().isPluginEnabled("EvenMoreFish")) return;
+
+            Class<?> compClass = Class.forName("com.oheers.fish.competition.Competition");
+            Method getActive = compClass.getMethod("getCurrentlyActive");
+            Object activeComp = getActive.invoke(null);
+            if (activeComp == null) return;
+
+            Method getType = compClass.getMethod("getCompetitionType");
+            Object compType = getType.invoke(activeComp);
+            if (compType == null || !compType.toString().equals("MOST_FISH")) return;
+
+            Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager");
+            Method getInstance = fishManagerClass.getMethod("getInstance");
+            Object fishManager = getInstance.invoke(null);
+
+            Method getFish = fishManagerClass.getMethod("getFish", ItemStack.class);
+            Object emfFish = getFish.invoke(fishManager, fishItem);
+            if (emfFish == null) return;
+
+            int pointsPerFish = getRarityPoints(emfFish);
+            int totalPoints = totalCaught * pointsPerFish;
+            int extraPointsToAdd = totalPoints - 1;
+
+            if (extraPointsToAdd > 0) {
+                Method applyMethod = null;
+                for (Method m : compClass.getMethods()) {
+                    if (m.getName().equals("applyToLeaderboard") && m.getParameterCount() == 2) {
+                        applyMethod = m;
+                        break;
+                    }
+                }
+
+                if (applyMethod != null) {
+                    for (int i = 0; i < extraPointsToAdd; i++) {
+                        applyMethod.invoke(activeComp, emfFish, player);
+                    }
+                    player.sendMessage(Component.text("+" + totalPoints + " Competition Points! ", NamedTextColor.AQUA, TextDecoration.BOLD)
+                            .append(Component.text("(" + totalCaught + "x catch × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private int getRarityPoints(Object emfFish) {
+        try {
+            Method getRarity = emfFish.getClass().getMethod("getRarity");
+            Object rarity = getRarity.invoke(emfFish);
+            if (rarity == null) return 1;
+
+            Method getId = rarity.getClass().getMethod("getId");
+            String id = ((String) getId.invoke(rarity)).toLowerCase();
+
+            return switch (id) {
+                case "rare" -> 2;
+                case "epic" -> 3;
+                case "legendary" -> 5;
+                default -> 1;
+            };
+        } catch (Exception ignored) {
+            return 1;
         }
     }
 
