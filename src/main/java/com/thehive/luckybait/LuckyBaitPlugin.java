@@ -15,7 +15,6 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Method;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -114,28 +113,11 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             Plugin emfPlugin = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
             if (emfPlugin == null || !emfPlugin.isEnabled()) return;
 
-            Class<?> compClass = Class.forName("com.oheers.fish.competition.Competition");
-            Object activeComp = null;
-            for (String mName : new String[]{"getCurrentlyActive", "getActiveCompetition", "getActive"}) {
-                try {
-                    Method m = compClass.getMethod(mName);
-                    activeComp = m.invoke(null);
-                    if (activeComp != null) break;
-                } catch (NoSuchMethodException ignored) {}
-            }
-            if (activeComp == null) {
-                getLogger().warning("[Debug] Active competition null/not found. Methods: " + Arrays.toString(compClass.getDeclaredMethods()));
-                return;
-            }
+            Object activeComp = findActiveCompetition(emfPlugin);
+            if (activeComp == null) return;
 
-            Object compType = null;
-            for (String mName : new String[]{"getCompetitionType", "getType"}) {
-                try {
-                    Method m = activeComp.getClass().getMethod(mName);
-                    compType = m.invoke(activeComp);
-                    if (compType != null) break;
-                } catch (NoSuchMethodException ignored) {}
-            }
+            Method getType = activeComp.getClass().getMethod("getCompetitionType");
+            Object compType = getType.invoke(activeComp);
             if (compType == null || !compType.toString().equalsIgnoreCase("MOST_FISH")) return;
 
             Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager");
@@ -151,27 +133,46 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             int extraPointsToAdd = totalPoints - 1;
 
             if (extraPointsToAdd > 0) {
-                Method applyMethod = null;
-                for (Method m : activeComp.getClass().getMethods()) {
-                    if ((m.getName().equals("applyToLeaderboard") || m.getName().equals("addToLeaderboard") || m.getName().equals("processFish")) && m.getParameterCount() == 2) {
-                        applyMethod = m;
-                        break;
-                    }
-                }
+                Class<?> iFishClass = Class.forName("com.oheers.fish.api.fishing.items.IFish");
+                Method applyMethod = activeComp.getClass().getMethod("applyToLeaderboard", iFishClass, Player.class);
 
-                if (applyMethod != null) {
-                    for (int i = 0; i < extraPointsToAdd; i++) {
-                        applyMethod.invoke(activeComp, emfFish, player);
-                    }
-                    player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                            .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
-                } else {
-                    getLogger().warning("[Debug] No leaderboard method on " + activeComp.getClass().getName() + ": " + Arrays.toString(activeComp.getClass().getDeclaredMethods()));
+                for (int i = 0; i < extraPointsToAdd; i++) {
+                    applyMethod.invoke(activeComp, emfFish, player);
                 }
+                player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
+                        .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
             }
         } catch (Exception e) {
             getLogger().warning("[Debug] Competition hook error: " + e.getMessage());
         }
+    }
+
+    private Object findActiveCompetition(Plugin emfPlugin) {
+        // 1. Check direct methods on EvenMoreFish plugin instance (e.g., getActiveCompetition / getCompetition)
+        for (Method m : emfPlugin.getClass().getMethods()) {
+            if (m.getParameterCount() == 0 && m.getReturnType().getName().endsWith("Competition")) {
+                try {
+                    Object res = m.invoke(emfPlugin);
+                    if (res != null) return res;
+                } catch (Exception ignored) {}
+            }
+        }
+        // 2. Check manager objects returned by EvenMoreFish (e.g., CompetitionManager / CompetitionQueue)
+        for (Method m : emfPlugin.getClass().getMethods()) {
+            if (m.getParameterCount() == 0 && m.getReturnType().getName().startsWith("com.oheers.fish")) {
+                try {
+                    Object manager = m.invoke(emfPlugin);
+                    if (manager == null) continue;
+                    for (Method sub : manager.getClass().getMethods()) {
+                        if (sub.getParameterCount() == 0 && sub.getReturnType().getName().endsWith("Competition")) {
+                            Object res = sub.invoke(manager);
+                            if (res != null) return res;
+                        }
+                    }
+                } catch (Exception ignored) {}
+            }
+        }
+        return null;
     }
 
     private int getRarityPoints(Object emfFish) {
