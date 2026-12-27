@@ -16,8 +16,11 @@ import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -115,10 +118,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             if (emfPlugin == null || !emfPlugin.isEnabled()) return;
 
             Object activeComp = findActiveCompetition(emfPlugin);
-            if (activeComp == null) {
-                getLogger().warning("[Debug] activeComp not found in fields of EvenMoreFish.");
-                return;
-            }
+            if (activeComp == null) return;
 
             Method getType = activeComp.getClass().getMethod("getCompetitionType");
             Object compType = getType.invoke(activeComp);
@@ -130,10 +130,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
             Method getFish = fishManagerClass.getMethod("getFish", ItemStack.class);
             Object emfFish = getFish.invoke(fishManager, fishItem);
-            if (emfFish == null) {
-                getLogger().warning("[Debug] emfFish null for item: " + fishItem.getType());
-                return;
-            }
+            if (emfFish == null) return;
 
             int pointsPerFish = getRarityPoints(emfFish);
             int totalPoints = totalCaught * pointsPerFish;
@@ -155,27 +152,44 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private Object findActiveCompetition(Plugin emfPlugin) {
-        // Scan private/public fields directly (safe: never triggers optional HeadDatabaseAPI class loading)
-        for (Field f : emfPlugin.getClass().getDeclaredFields()) {
-            try {
-                f.setAccessible(true);
-                Object val = f.get(emfPlugin);
-                if (val == null) continue;
-                if (val.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
-                    return val;
-                }
-                if (val.getClass().getName().startsWith("com.oheers.fish")) {
-                    for (Field sub : val.getClass().getDeclaredFields()) {
-                        try {
-                            sub.setAccessible(true);
-                            Object subVal = sub.get(val);
-                            if (subVal != null && subVal.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
-                                return subVal;
-                            }
-                        } catch (Throwable ignored) {}
+        // 1. Check static fields directly on Competition class (e.g. activeCompetition / currentlyActive)
+        try {
+            Class<?> compClass = Class.forName("com.oheers.fish.competition.Competition");
+            for (Field f : compClass.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) {
+                    f.setAccessible(true);
+                    Object val = f.get(null);
+                    if (val != null && val.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
+                        return val;
                     }
                 }
-            } catch (Throwable ignored) {}
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Recursively scan fields on EvenMoreFish plugin instance up to 3 levels deep
+        Set<Object> visited = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
+        return scanForCompetition(emfPlugin, visited, 0);
+    }
+
+    private Object scanForCompetition(Object obj, Set<Object> visited, int depth) {
+        if (obj == null || depth > 3 || !visited.add(obj)) return null;
+        if (obj.getClass().getName().equals("com.oheers.fish.competition.Competition")) return obj;
+
+        Class<?> cls = obj.getClass();
+        while (cls != null && cls.getName().startsWith("com.oheers.fish")) {
+            for (Field f : cls.getDeclaredFields()) {
+                try {
+                    f.setAccessible(true);
+                    Object val = f.get(obj);
+                    if (val == null) continue;
+                    if (val.getClass().getName().equals("com.oheers.fish.competition.Competition")) return val;
+                    if (val.getClass().getName().startsWith("com.oheers.fish")) {
+                        Object found = scanForCompetition(val, visited, depth + 1);
+                        if (found != null) return found;
+                    }
+                } catch (Throwable ignored) {}
+            }
+            cls = cls.getSuperclass();
         }
         return null;
     }
@@ -203,12 +217,14 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private int getFishingLevel(Player player) {
         try {
             if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-                Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
+                                Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
                 Method setPlaceholders = papi.getMethod("setPlaceholders", Player.class, String.class);
-                String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
+                
+                                String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
                 return Integer.parseInt(raw);
             }
         } catch (Throwable ignored) {}
         return 1;
     }
 }
+
