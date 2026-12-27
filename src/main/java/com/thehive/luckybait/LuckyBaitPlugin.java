@@ -6,6 +6,7 @@ import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
@@ -14,13 +15,9 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.HashMap;
-import java.util.IdentityHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -29,10 +26,38 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private final Map<UUID, Long> lastCast = new HashMap<>();
     private final Map<UUID, Long> cooldowns = new HashMap<>();
     private final Map<UUID, Long> activeUntil = new HashMap<>();
+    private volatile Object activeCompetition = null;
 
     @Override
     public void onEnable() {
         Bukkit.getPluginManager().registerEvents(this, this);
+        hookEvenMoreFishEvents();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void hookEvenMoreFishEvents() {
+        try {
+            Plugin emf = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
+            if (emf == null) return;
+
+            Class<? extends Event> startEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionStartEvent");
+            Class<? extends Event> endEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionEndEvent");
+
+            Bukkit.getPluginManager().registerEvent(startEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                try {
+                    Method getComp = event.getClass().getMethod("getCompetition");
+                    activeCompetition = getComp.invoke(event);
+                } catch (Throwable t) {
+                    getLogger().warning("Failed to capture competition start: " + t.getMessage());
+                }
+            }, this);
+
+            Bukkit.getPluginManager().registerEvent(endEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                activeCompetition = null;
+            }, this);
+        } catch (Throwable t) {
+            getLogger().warning("Could not register EvenMoreFish competition events: " + t.getMessage());
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -113,15 +138,12 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private void creditCompetitionPoints(Player player, ItemStack fishItem, int totalCaught) {
+        Object comp = activeCompetition;
+        if (comp == null) return;
+
         try {
-            Plugin emfPlugin = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
-            if (emfPlugin == null || !emfPlugin.isEnabled()) return;
-
-            Object activeComp = findActiveCompetition(emfPlugin);
-            if (activeComp == null) return;
-
-            Method getType = activeComp.getClass().getMethod("getCompetitionType");
-            Object compType = getType.invoke(activeComp);
+            Method getType = comp.getClass().getMethod("getCompetitionType");
+            Object compType = getType.invoke(comp);
             if (compType == null || !compType.toString().equalsIgnoreCase("MOST_FISH")) return;
 
             Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager");
@@ -138,60 +160,17 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
             if (extraPointsToAdd > 0) {
                 Class<?> iFishClass = Class.forName("com.oheers.fish.api.fishing.items.IFish");
-                Method applyMethod = activeComp.getClass().getMethod("applyToLeaderboard", iFishClass, Player.class);
+                Method applyMethod = comp.getClass().getMethod("applyToLeaderboard", iFishClass, Player.class);
 
                 for (int i = 0; i < extraPointsToAdd; i++) {
-                    applyMethod.invoke(activeComp, emfFish, player);
+                    applyMethod.invoke(comp, emfFish, player);
                 }
                 player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
                         .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
             }
         } catch (Throwable t) {
-            getLogger().warning("[Debug] Competition hook error: " + t.toString());
+            getLogger().warning("Competition point error: " + t.getMessage());
         }
-    }
-
-    private Object findActiveCompetition(Plugin emfPlugin) {
-        // 1. Check static fields directly on Competition class (e.g. activeCompetition / currentlyActive)
-        try {
-            Class<?> compClass = Class.forName("com.oheers.fish.competition.Competition");
-            for (Field f : compClass.getDeclaredFields()) {
-                if (Modifier.isStatic(f.getModifiers())) {
-                    f.setAccessible(true);
-                    Object val = f.get(null);
-                    if (val != null && val.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
-                        return val;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        // 2. Recursively scan fields on EvenMoreFish plugin instance up to 3 levels deep
-        Set<Object> visited = java.util.Collections.newSetFromMap(new IdentityHashMap<>());
-        return scanForCompetition(emfPlugin, visited, 0);
-    }
-
-    private Object scanForCompetition(Object obj, Set<Object> visited, int depth) {
-        if (obj == null || depth > 3 || !visited.add(obj)) return null;
-        if (obj.getClass().getName().equals("com.oheers.fish.competition.Competition")) return obj;
-
-        Class<?> cls = obj.getClass();
-        while (cls != null && cls.getName().startsWith("com.oheers.fish")) {
-            for (Field f : cls.getDeclaredFields()) {
-                try {
-                    f.setAccessible(true);
-                    Object val = f.get(obj);
-                    if (val == null) continue;
-                    if (val.getClass().getName().equals("com.oheers.fish.competition.Competition")) return val;
-                    if (val.getClass().getName().startsWith("com.oheers.fish")) {
-                        Object found = scanForCompetition(val, visited, depth + 1);
-                        if (found != null) return found;
-                    }
-                } catch (Throwable ignored) {}
-            }
-            cls = cls.getSuperclass();
-        }
-        return null;
     }
 
     private int getRarityPoints(Object emfFish) {
@@ -217,14 +196,12 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private int getFishingLevel(Player player) {
         try {
             if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-                                Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
+                Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
                 Method setPlaceholders = papi.getMethod("setPlaceholders", Player.class, String.class);
-                
-                                String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
+                String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
                 return Integer.parseInt(raw);
             }
         } catch (Throwable ignored) {}
         return 1;
     }
 }
-
