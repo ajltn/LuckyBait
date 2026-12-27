@@ -14,6 +14,7 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.Map;
@@ -114,7 +115,10 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             if (emfPlugin == null || !emfPlugin.isEnabled()) return;
 
             Object activeComp = findActiveCompetition(emfPlugin);
-            if (activeComp == null) return;
+            if (activeComp == null) {
+                getLogger().warning("[Debug] activeComp not found in fields of EvenMoreFish.");
+                return;
+            }
 
             Method getType = activeComp.getClass().getMethod("getCompetitionType");
             Object compType = getType.invoke(activeComp);
@@ -126,7 +130,10 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
             Method getFish = fishManagerClass.getMethod("getFish", ItemStack.class);
             Object emfFish = getFish.invoke(fishManager, fishItem);
-            if (emfFish == null) return;
+            if (emfFish == null) {
+                getLogger().warning("[Debug] emfFish null for item: " + fishItem.getType());
+                return;
+            }
 
             int pointsPerFish = getRarityPoints(emfFish);
             int totalPoints = totalCaught * pointsPerFish;
@@ -148,40 +155,28 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private Object findActiveCompetition(Plugin emfPlugin) {
-        for (String getter : new String[]{"getActiveCompetition", "getCurrentlyActive", "getCompetition"}) {
+        // Scan private/public fields directly (safe: never triggers optional HeadDatabaseAPI class loading)
+        for (Field f : emfPlugin.getClass().getDeclaredFields()) {
             try {
-                Method m = emfPlugin.getClass().getMethod(getter);
-                Object res = m.invoke(emfPlugin);
-                if (res != null) return res;
-            } catch (Throwable ignored) {}
-        }
-
-        for (String mgrGetter : new String[]{"getCompetitionQueue", "getCompetitionManager"}) {
-            try {
-                Method m = emfPlugin.getClass().getMethod(mgrGetter);
-                Object mgr = m.invoke(emfPlugin);
-                if (mgr == null) continue;
-                for (String subGetter : new String[]{"getActiveCompetition", "getCurrentlyActive", "getCompetition"}) {
-                    try {
-                        Method sub = mgr.getClass().getMethod(subGetter);
-                        Object res = sub.invoke(mgr);
-                        if (res != null) return res;
-                    } catch (Throwable ignored) {}
+                f.setAccessible(true);
+                Object val = f.get(emfPlugin);
+                if (val == null) continue;
+                if (val.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
+                    return val;
+                }
+                if (val.getClass().getName().startsWith("com.oheers.fish")) {
+                    for (Field sub : val.getClass().getDeclaredFields()) {
+                        try {
+                            sub.setAccessible(true);
+                            Object subVal = sub.get(val);
+                            if (subVal != null && subVal.getClass().getName().equals("com.oheers.fish.competition.Competition")) {
+                                return subVal;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
                 }
             } catch (Throwable ignored) {}
         }
-
-        try {
-            Class<?> apiClass = Class.forName("com.oheers.fish.api.EMFAPI");
-            Method getInst = apiClass.getMethod("getInstance");
-            Object api = getInst.invoke(null);
-            if (api != null) {
-                Method getComp = apiClass.getMethod("getActiveCompetition");
-                Object res = getComp.invoke(api);
-                if (res != null) return res;
-            }
-        } catch (Throwable ignored) {}
-
         return null;
     }
 
