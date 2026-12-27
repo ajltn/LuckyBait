@@ -142,36 +142,49 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
                         .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
             }
-        } catch (Exception e) {
-            getLogger().warning("[Debug] Competition hook error: " + e.getMessage());
+        } catch (Throwable t) {
+            getLogger().warning("[Debug] Competition hook error: " + t.toString());
         }
     }
 
     private Object findActiveCompetition(Plugin emfPlugin) {
-        // 1. Check direct methods on EvenMoreFish plugin instance (e.g., getActiveCompetition / getCompetition)
-        for (Method m : emfPlugin.getClass().getMethods()) {
-            if (m.getParameterCount() == 0 && m.getReturnType().getName().endsWith("Competition")) {
-                try {
-                    Object res = m.invoke(emfPlugin);
-                    if (res != null) return res;
-                } catch (Exception ignored) {}
-            }
+        // Lookup specific getter names directly without calling getMethods() (which triggers HeadDatabaseAPI class loading)
+        for (String getter : new String[]{"getActiveCompetition", "getCurrentlyActive", "getCompetition"}) {
+            try {
+                Method m = emfPlugin.getClass().getMethod(getter);
+                Object res = m.invoke(emfPlugin);
+                if (res != null) return res;
+            } catch (Throwable ignored) {}
         }
-        // 2. Check manager objects returned by EvenMoreFish (e.g., CompetitionManager / CompetitionQueue)
-        for (Method m : emfPlugin.getClass().getMethods()) {
-            if (m.getParameterCount() == 0 && m.getReturnType().getName().startsWith("com.oheers.fish")) {
-                try {
-                    Object manager = m.invoke(emfPlugin);
-                    if (manager == null) continue;
-                    for (Method sub : manager.getClass().getMethods()) {
-                        if (sub.getParameterCount() == 0 && sub.getReturnType().getName().endsWith("Competition")) {
-                            Object res = sub.invoke(manager);
-                            if (res != null) return res;
-                        }
-                    }
-                } catch (Exception ignored) {}
-            }
+
+        // Check CompetitionQueue / CompetitionManager if accessed via dedicated getter
+        for (String mgrGetter : new String[]{"getCompetitionQueue", "getCompetitionManager"}) {
+            try {
+                Method m = emfPlugin.getClass().getMethod(mgrGetter);
+                Object mgr = m.invoke(emfPlugin);
+                if (mgr == null) continue;
+                for (String subGetter : new String[]{"getActiveCompetition", "getCurrentlyActive", "getCompetition"}) {
+                    try {
+                        Method sub = mgr.getClass().getMethod(subGetter);
+                        Object res = sub.invoke(mgr);
+                        if (res != null) return res;
+                    } catch (Throwable ignored) {}
+                }
+            } catch (Throwable ignored) {}
         }
+
+        // Check EMFAPI static/instance lookup
+        try {
+            Class<?> apiClass = Class.forName("com.oheers.fish.api.EMFAPI");
+            Method getInst = apiClass.getMethod("getInstance");
+            Object api = getInst.invoke(null);
+            if (api != null) {
+                Method getComp = apiClass.getMethod("getActiveCompetition");
+                Object res = getComp.invoke(api);
+                if (res != null) return res;
+            }
+        } catch (Throwable ignored) {}
+
         return null;
     }
 
@@ -190,7 +203,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 case "legendary" -> 5;
                 default -> 1;
             };
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return 1;
         }
     }
@@ -203,7 +216,3 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
                 return Integer.parseInt(raw);
             }
-        } catch (Exception ignored) {}
-        return 1;
-    }
-}
