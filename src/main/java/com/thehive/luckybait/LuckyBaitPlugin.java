@@ -11,9 +11,11 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -42,7 +44,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             long cdEnd = cooldowns.getOrDefault(uuid, 0L);
             if (cdEnd > now) {
                 long secs = (cdEnd - now) / 1000L;
-                player.sendActionBar(Component.text("Lucky Bait Cooldown: " + secs + "s", NamedTextColor.RED));
+                player.sendActionBar(Component.text("⏳ Lucky Bait: " + secs + "s", NamedTextColor.RED));
                 return;
             }
 
@@ -56,19 +58,19 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 cooldowns.put(uuid, now + (300 * 1000L));
 
                 player.sendMessage(Component.text("LUCKY BAIT! ", NamedTextColor.GOLD, TextDecoration.BOLD)
-                        .append(Component.text("Active for " + durationSecs + "s (Fishing Lvl " + lvl + ")!", NamedTextColor.YELLOW)));
+                        .append(Component.text("Active for " + durationSecs + "s (Lvl " + lvl + ")!", NamedTextColor.YELLOW)));
 
                 Bukkit.getScheduler().runTaskLater(this, () -> {
                     if (activeUntil.getOrDefault(uuid, 0L) <= System.currentTimeMillis()) {
                         activeUntil.remove(uuid);
                         if (player.isOnline()) {
-                            player.sendMessage(Component.text("Your Lucky Bait has expired.", NamedTextColor.RED));
+                            player.sendMessage(Component.text("Lucky Bait expired.", NamedTextColor.RED));
                         }
                     }
                 }, durationSecs * 20L);
             } else {
                 lastCast.put(uuid, now);
-                player.sendActionBar(Component.text("** LUCKY BAIT READY ** (Right-click again to activate!)", NamedTextColor.YELLOW, TextDecoration.BOLD));
+                player.sendActionBar(Component.text("✦ LUCKY BAIT READY (Click again)", NamedTextColor.YELLOW, TextDecoration.BOLD));
             }
         } else if (event.getState() == PlayerFishEvent.State.CAUGHT_FISH) {
             if (event.getCaught() instanceof Item caughtItem) {
@@ -109,16 +111,32 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
     private void creditCompetitionPoints(Player player, ItemStack fishItem, int totalCaught) {
         try {
-            if (!Bukkit.getPluginManager().isPluginEnabled("EvenMoreFish")) return;
+            Plugin emfPlugin = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
+            if (emfPlugin == null || !emfPlugin.isEnabled()) return;
 
             Class<?> compClass = Class.forName("com.oheers.fish.competition.Competition");
-            Method getActive = compClass.getMethod("getCurrentlyActive");
-            Object activeComp = getActive.invoke(null);
-            if (activeComp == null) return;
+            Object activeComp = null;
+            for (String mName : new String[]{"getCurrentlyActive", "getActiveCompetition", "getActive"}) {
+                try {
+                    Method m = compClass.getMethod(mName);
+                    activeComp = m.invoke(null);
+                    if (activeComp != null) break;
+                } catch (NoSuchMethodException ignored) {}
+            }
+            if (activeComp == null) {
+                getLogger().warning("[Debug] Active competition null/not found. Methods: " + Arrays.toString(compClass.getDeclaredMethods()));
+                return;
+            }
 
-            Method getType = compClass.getMethod("getCompetitionType");
-            Object compType = getType.invoke(activeComp);
-            if (compType == null || !compType.toString().equals("MOST_FISH")) return;
+            Object compType = null;
+            for (String mName : new String[]{"getCompetitionType", "getType"}) {
+                try {
+                    Method m = activeComp.getClass().getMethod(mName);
+                    compType = m.invoke(activeComp);
+                    if (compType != null) break;
+                } catch (NoSuchMethodException ignored) {}
+            }
+            if (compType == null || !compType.toString().equalsIgnoreCase("MOST_FISH")) return;
 
             Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager");
             Method getInstance = fishManagerClass.getMethod("getInstance");
@@ -134,8 +152,8 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
             if (extraPointsToAdd > 0) {
                 Method applyMethod = null;
-                for (Method m : compClass.getMethods()) {
-                    if (m.getName().equals("applyToLeaderboard") && m.getParameterCount() == 2) {
+                for (Method m : activeComp.getClass().getMethods()) {
+                    if ((m.getName().equals("applyToLeaderboard") || m.getName().equals("addToLeaderboard") || m.getName().equals("processFish")) && m.getParameterCount() == 2) {
                         applyMethod = m;
                         break;
                     }
@@ -145,11 +163,15 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                     for (int i = 0; i < extraPointsToAdd; i++) {
                         applyMethod.invoke(activeComp, emfFish, player);
                     }
-                    player.sendMessage(Component.text("+" + totalPoints + " Competition Points! ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                            .append(Component.text("(" + totalCaught + "x catch × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
+                    player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
+                            .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
+                } else {
+                    getLogger().warning("[Debug] No leaderboard method on " + activeComp.getClass().getName() + ": " + Arrays.toString(activeComp.getClass().getDeclaredMethods()));
                 }
             }
-        } catch (Exception ignored) {}
+        } catch (Exception e) {
+            getLogger().warning("[Debug] Competition hook error: " + e.getMessage());
+        }
     }
 
     private int getRarityPoints(Object emfFish) {
