@@ -15,11 +15,15 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.io.File;
 import java.lang.reflect.Method;
+import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.jar.JarEntry;
+import java.util.jar.JarFile;
 
 public class LuckyBaitPlugin extends JavaPlugin implements Listener {
 
@@ -38,33 +42,47 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private void hookEvenMoreFishEvents() {
         try {
             Plugin emf = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
-            if (emf == null) {
-                getLogger().warning("[EMF-Hook] EvenMoreFish plugin not found!");
-                return;
+            if (emf == null) return;
+
+            ClassLoader emfLoader = emf.getClass().getClassLoader();
+            File emfJar = new File(emf.getClass().getProtectionDomain().getCodeSource().getLocation().toURI());
+
+            Class<? extends Event> startEventClass = null;
+            Class<? extends Event> endEventClass = null;
+
+            try (JarFile jar = new JarFile(emfJar)) {
+                Enumeration<JarEntry> entries = jar.entries();
+                while (entries.hasMoreElements()) {
+                    String name = entries.nextElement().getName();
+                    if (name.endsWith("CompetitionStartEvent.class")) {
+                        String className = name.replace('/', '.').substring(0, name.length() - 6);
+                        startEventClass = (Class<? extends Event>) Class.forName(className, true, emfLoader);
+                    } else if (name.endsWith("CompetitionEndEvent.class")) {
+                        String className = name.replace('/', '.').substring(0, name.length() - 6);
+                        endEventClass = (Class<? extends Event>) Class.forName(className, true, emfLoader);
+                    }
+                }
             }
 
-            // Use EvenMoreFish's own ClassLoader!
-            ClassLoader emfLoader = emf.getClass().getClassLoader();
-            Class<? extends Event> startEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionStartEvent", true, emfLoader);
-            Class<? extends Event> endEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionEndEvent", true, emfLoader);
+            if (startEventClass != null) {
+                Bukkit.getPluginManager().registerEvent(startEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                    try {
+                        Method getComp = event.getClass().getMethod("getCompetition");
+                        activeCompetition = getComp.invoke(event);
+                    } catch (Throwable t) {
+                        getLogger().warning("[EMF-Hook] Failed to get competition: " + t);
+                    }
+                }, this);
+                getLogger().info("[EMF-Hook] Hooked " + startEventClass.getName() + " successfully!");
+            }
 
-            Bukkit.getPluginManager().registerEvent(startEventClass, this, EventPriority.MONITOR, (listener, event) -> {
-                try {
-                    Method getComp = event.getClass().getMethod("getCompetition");
-                    activeCompetition = getComp.invoke(event);
-                    getLogger().info("[EMF-Hook] Captured active competition: " + activeCompetition);
-                } catch (Throwable t) {
-                    getLogger().warning("[EMF-Hook] Failed to get competition: " + t);
-                }
-            }, this);
-
-            Bukkit.getPluginManager().registerEvent(endEventClass, this, EventPriority.MONITOR, (listener, event) -> {
-                activeCompetition = null;
-            }, this);
-
-            getLogger().info("[EMF-Hook] Successfully registered EvenMoreFish competition listeners!");
+            if (endEventClass != null) {
+                Bukkit.getPluginManager().registerEvent(endEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                    activeCompetition = null;
+                }, this);
+            }
         } catch (Throwable t) {
-            getLogger().warning("[EMF-Hook] Error registering listeners: " + t);
+            getLogger().warning("[EMF-Hook] Error hooking EvenMoreFish: " + t);
         }
     }
 
@@ -206,7 +224,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private int getFishingLevel(Player player) {
-        try { 
+        try {
             if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
                 Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
                 Method setPlaceholders = papi.getMethod("setPlaceholders", Player.class, String.class);
@@ -217,4 +235,3 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
         return 1;
     }
 }
-
