@@ -1,22 +1,18 @@
 package com.thehive.luckybait;
 
-import com.oheers.fish.api.events.EMFCompetitionEndEvent;
-import com.oheers.fish.api.events.EMFCompetitionStartEvent;
-import com.oheers.fish.api.fishing.items.IFish;
-import com.oheers.fish.competition.Competition;
-import com.oheers.fish.competition.CompetitionType;
-import com.oheers.fish.fishing.items.FishManager;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
+import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Method;
@@ -30,21 +26,46 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private final Map<UUID, Long> lastCast = new HashMap<>();
     private final Map<UUID, Long> cooldowns = new HashMap<>();
     private final Map<UUID, Long> activeUntil = new HashMap<>();
-    private Competition activeCompetition = null;
+    private volatile Object activeCompetition = null;
 
     @Override
     public void onEnable() {
         Bukkit.getPluginManager().registerEvents(this, this);
+        Bukkit.getScheduler().runTaskLater(this, this::hookEvenMoreFishEvents, 20L);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onCompetitionStart(EMFCompetitionStartEvent event) {
-        this.activeCompetition = event.getCompetition();
-    }
+    @SuppressWarnings("unchecked")
+    private void hookEvenMoreFishEvents() {
+        try {
+            Plugin emf = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
+            if (emf == null) {
+                getLogger().warning("[EMF-Hook] EvenMoreFish plugin not found!");
+                return;
+            }
 
-    @EventHandler(priority = EventPriority.MONITOR)
-    public void onCompetitionEnd(EMFCompetitionEndEvent event) {
-        this.activeCompetition = null;
+            // Use EvenMoreFish's own ClassLoader!
+            ClassLoader emfLoader = emf.getClass().getClassLoader();
+            Class<? extends Event> startEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionStartEvent", true, emfLoader);
+            Class<? extends Event> endEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionEndEvent", true, emfLoader);
+
+            Bukkit.getPluginManager().registerEvent(startEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                try {
+                    Method getComp = event.getClass().getMethod("getCompetition");
+                    activeCompetition = getComp.invoke(event);
+                    getLogger().info("[EMF-Hook] Captured active competition: " + activeCompetition);
+                } catch (Throwable t) {
+                    getLogger().warning("[EMF-Hook] Failed to get competition: " + t);
+                }
+            }, this);
+
+            Bukkit.getPluginManager().registerEvent(endEventClass, this, EventPriority.MONITOR, (listener, event) -> {
+                activeCompetition = null;
+            }, this);
+
+            getLogger().info("[EMF-Hook] Successfully registered EvenMoreFish competition listeners!");
+        } catch (Throwable t) {
+            getLogger().warning("[EMF-Hook] Error registering listeners: " + t);
+        }
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -125,37 +146,67 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private void creditCompetitionPoints(Player player, ItemStack fishItem, int totalCaught) {
-        if (activeCompetition == null) return;
-        if (activeCompetition.getCompetitionType() != CompetitionType.MOST_FISH) return;
+        Object comp = activeCompetition;
+        if (comp == null) return;
 
-        IFish emfFish = FishManager.getInstance().getFish(fishItem);
-        if (emfFish == null) return;
+        try {
+            Plugin emf = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
+            if (emf == null) return;
+            ClassLoader emfLoader = emf.getClass().getClassLoader();
 
-        int pointsPerFish = getRarityPoints(emfFish);
-        int totalPoints = totalCaught * pointsPerFish;
-        int extraPointsToAdd = totalPoints - 1;
+            Method getType = comp.getClass().getMethod("getCompetitionType");
+            Object compType = getType.invoke(comp);
+            if (compType == null || !compType.toString().equalsIgnoreCase("MOST_FISH")) return;
 
-        if (extraPointsToAdd > 0) {
-            for (int i = 0; i < extraPointsToAdd; i++) {
-                activeCompetition.applyToLeaderboard(emfFish, player);
+            Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager", true, emfLoader);
+            Method getInstance = fishManagerClass.getMethod("getInstance");
+            Object fishManager = getInstance.invoke(null);
+
+            Method getFish = fishManagerClass.getMethod("getFish", ItemStack.class);
+            Object emfFish = getFish.invoke(fishManager, fishItem);
+            if (emfFish == null) return;
+
+            int pointsPerFish = getRarityPoints(emfFish);
+            int totalPoints = totalCaught * pointsPerFish;
+            int extraPointsToAdd = totalPoints - 1;
+
+            if (extraPointsToAdd > 0) {
+                Class<?> iFishClass = Class.forName("com.oheers.fish.api.fishing.items.IFish", true, emfLoader);
+                Method applyMethod = comp.getClass().getMethod("applyToLeaderboard", iFishClass, Player.class);
+
+                for (int i = 0; i < extraPointsToAdd; i++) {
+                    applyMethod.invoke(comp, emfFish, player);
+                }
+                player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
+                        .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
             }
-            player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                    .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
+        } catch (Throwable t) {
+            getLogger().warning("[EMF-Hook] Competition point error: " + t);
         }
     }
 
-    private int getRarityPoints(IFish emfFish) {
-        if (emfFish.getRarity() == null) return 1;
-        return switch (emfFish.getRarity().getId().toLowerCase()) {
-            case "rare" -> 2;
-            case "epic" -> 3;
-            case "legendary" -> 5;
-            default -> 1;
-        };
+    private int getRarityPoints(Object emfFish) {
+        try {
+            Method getRarity = emfFish.getClass().getMethod("getRarity");
+            Object rarity = getRarity.invoke(emfFish);
+            if (rarity == null) return 1;
+
+            Method getId = rarity.getClass().getMethod("getId");
+            String id = ((String) getId.invoke(rarity)).toLowerCase();
+
+            return switch (id) {
+                case "rare" -> 2;
+                case "epic" -> 3;
+                case "legendary" -> 5;
+                default -> 1;
+            };
+        } catch (Throwable ignored) {
+            return 1;
+        }
     }
 
     private int getFishingLevel(Player player) {
-        try {
+        try { 
             if (Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
                 Class<?> papi = Class.forName("me.clip.placeholderapi.PlaceholderAPI");
                 Method setPlaceholders = papi.getMethod("setPlaceholders", Player.class, String.class);
@@ -166,3 +217,4 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
         return 1;
     }
 }
+
