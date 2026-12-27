@@ -1,18 +1,22 @@
 package com.thehive.luckybait;
 
+import com.oheers.fish.api.events.EMFCompetitionEndEvent;
+import com.oheers.fish.api.events.EMFCompetitionStartEvent;
+import com.oheers.fish.api.fishing.items.IFish;
+import com.oheers.fish.competition.Competition;
+import com.oheers.fish.competition.CompetitionType;
+import com.oheers.fish.fishing.items.FishManager;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Item;
 import org.bukkit.entity.Player;
-import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerFishEvent;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.lang.reflect.Method;
@@ -26,38 +30,21 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     private final Map<UUID, Long> lastCast = new HashMap<>();
     private final Map<UUID, Long> cooldowns = new HashMap<>();
     private final Map<UUID, Long> activeUntil = new HashMap<>();
-    private volatile Object activeCompetition = null;
+    private Competition activeCompetition = null;
 
     @Override
     public void onEnable() {
         Bukkit.getPluginManager().registerEvents(this, this);
-        hookEvenMoreFishEvents();
     }
 
-    @SuppressWarnings("unchecked")
-    private void hookEvenMoreFishEvents() {
-        try {
-            Plugin emf = Bukkit.getPluginManager().getPlugin("EvenMoreFish");
-            if (emf == null) return;
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onCompetitionStart(EMFCompetitionStartEvent event) {
+        this.activeCompetition = event.getCompetition();
+    }
 
-            Class<? extends Event> startEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionStartEvent");
-            Class<? extends Event> endEventClass = (Class<? extends Event>) Class.forName("com.oheers.fish.api.events.EMFCompetitionEndEvent");
-
-            Bukkit.getPluginManager().registerEvent(startEventClass, this, EventPriority.MONITOR, (listener, event) -> {
-                try {
-                    Method getComp = event.getClass().getMethod("getCompetition");
-                    activeCompetition = getComp.invoke(event);
-                } catch (Throwable t) {
-                    getLogger().warning("Failed to capture competition start: " + t.getMessage());
-                }
-            }, this);
-
-            Bukkit.getPluginManager().registerEvent(endEventClass, this, EventPriority.MONITOR, (listener, event) -> {
-                activeCompetition = null;
-            }, this);
-        } catch (Throwable t) {
-            getLogger().warning("Could not register EvenMoreFish competition events: " + t.getMessage());
-        }
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onCompetitionEnd(EMFCompetitionEndEvent event) {
+        this.activeCompetition = null;
     }
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
@@ -138,59 +125,33 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private void creditCompetitionPoints(Player player, ItemStack fishItem, int totalCaught) {
-        Object comp = activeCompetition;
-        if (comp == null) return;
+        if (activeCompetition == null) return;
+        if (activeCompetition.getCompetitionType() != CompetitionType.MOST_FISH) return;
 
-        try {
-            Method getType = comp.getClass().getMethod("getCompetitionType");
-            Object compType = getType.invoke(comp);
-            if (compType == null || !compType.toString().equalsIgnoreCase("MOST_FISH")) return;
+        IFish emfFish = FishManager.getInstance().getFish(fishItem);
+        if (emfFish == null) return;
 
-            Class<?> fishManagerClass = Class.forName("com.oheers.fish.fishing.items.FishManager");
-            Method getInstance = fishManagerClass.getMethod("getInstance");
-            Object fishManager = getInstance.invoke(null);
+        int pointsPerFish = getRarityPoints(emfFish);
+        int totalPoints = totalCaught * pointsPerFish;
+        int extraPointsToAdd = totalPoints - 1;
 
-            Method getFish = fishManagerClass.getMethod("getFish", ItemStack.class);
-            Object emfFish = getFish.invoke(fishManager, fishItem);
-            if (emfFish == null) return;
-
-            int pointsPerFish = getRarityPoints(emfFish);
-            int totalPoints = totalCaught * pointsPerFish;
-            int extraPointsToAdd = totalPoints - 1;
-
-            if (extraPointsToAdd > 0) {
-                Class<?> iFishClass = Class.forName("com.oheers.fish.api.fishing.items.IFish");
-                Method applyMethod = comp.getClass().getMethod("applyToLeaderboard", iFishClass, Player.class);
-
-                for (int i = 0; i < extraPointsToAdd; i++) {
-                    applyMethod.invoke(comp, emfFish, player);
-                }
-                player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
-                        .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
+        if (extraPointsToAdd > 0) {
+            for (int i = 0; i < extraPointsToAdd; i++) {
+                activeCompetition.applyToLeaderboard(emfFish, player);
             }
-        } catch (Throwable t) {
-            getLogger().warning("Competition point error: " + t.getMessage());
+            player.sendMessage(Component.text("+" + totalPoints + " Contest Points ", NamedTextColor.AQUA, TextDecoration.BOLD)
+                    .append(Component.text("(" + totalCaught + "x × " + pointsPerFish + " pts)", NamedTextColor.GRAY)));
         }
     }
 
-    private int getRarityPoints(Object emfFish) {
-        try {
-            Method getRarity = emfFish.getClass().getMethod("getRarity");
-            Object rarity = getRarity.invoke(emfFish);
-            if (rarity == null) return 1;
-
-            Method getId = rarity.getClass().getMethod("getId");
-            String id = ((String) getId.invoke(rarity)).toLowerCase();
-
-            return switch (id) {
-                case "rare" -> 2;
-                case "epic" -> 3;
-                case "legendary" -> 5;
-                default -> 1;
-            };
-        } catch (Throwable ignored) {
-            return 1;
-        }
+    private int getRarityPoints(IFish emfFish) {
+        if (emfFish.getRarity() == null) return 1;
+        return switch (emfFish.getRarity().getId().toLowerCase()) {
+            case "rare" -> 2;
+            case "epic" -> 3;
+            case "legendary" -> 5;
+            default -> 1;
+        };
     }
 
     private int getFishingLevel(Player player) {
