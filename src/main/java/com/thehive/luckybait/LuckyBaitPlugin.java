@@ -148,7 +148,6 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
     }
 
     private Object findActiveCompetition(Plugin emfPlugin) {
-        // Lookup specific getter names directly without calling getMethods() (which triggers HeadDatabaseAPI class loading)
         for (String getter : new String[]{"getActiveCompetition", "getCurrentlyActive", "getCompetition"}) {
             try {
                 Method m = emfPlugin.getClass().getMethod(getter);
@@ -157,7 +156,6 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             } catch (Throwable ignored) {}
         }
 
-        // Check CompetitionQueue / CompetitionManager if accessed via dedicated getter
         for (String mgrGetter : new String[]{"getCompetitionQueue", "getCompetitionManager"}) {
             try {
                 Method m = emfPlugin.getClass().getMethod(mgrGetter);
@@ -173,7 +171,6 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
             } catch (Throwable ignored) {}
         }
 
-        // Check EMFAPI static/instance lookup
         try {
             Class<?> apiClass = Class.forName("com.oheers.fish.api.EMFAPI");
             Method getInst = apiClass.getMethod("getInstance");
@@ -216,3 +213,7 @@ public class LuckyBaitPlugin extends JavaPlugin implements Listener {
                 String raw = (String) setPlaceholders.invoke(null, player, "%auraskills_fishing%");
                 return Integer.parseInt(raw);
             }
+        } catch (Throwable ignored) {}
+        return 1;
+    }
+}
